@@ -558,7 +558,7 @@ internal static class Program
         _iconTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _iconTimer.Tick += async (_, __) =>
         {
-            _iconTimer!.Interval = TimeSpan.FromSeconds(8);
+            _iconTimer!.Interval = TimeSpan.FromSeconds(3);
             try { await UpdateIcon(); }
             catch (Exception ex)
             {
@@ -620,6 +620,7 @@ internal static class Program
     enum IconState { None, Idle, Working, NeedsInput }
 
     static readonly HashSet<string> _alertedSessions = new();
+    static readonly System.Windows.Media.SolidColorBrush NeedsInputBrush = new(System.Windows.Media.Color.FromRgb(0xff, 0x7e, 0xdb));
 
     static async Task UpdateIcon()
     {
@@ -627,6 +628,7 @@ internal static class Program
         SetIcon(state);
         _hdrCount.Text = count > 0 ? $"· {count} active" : "";
 
+        _flashBorder.BorderBrush = needsInputIds.Count > 0 ? NeedsInputBrush : System.Windows.Media.Brushes.Transparent;
         if (needsInputIds.Any(id => !_alertedSessions.Contains(id))) TriggerNeedsInputAlert();
         _alertedSessions.Clear();
         _alertedSessions.UnionWith(needsInputIds);

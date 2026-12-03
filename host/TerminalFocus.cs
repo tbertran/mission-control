@@ -197,15 +197,63 @@ internal static class TerminalFocus
         foreach (var drive in DrivesBoundTo(sessionId))
             if (FocusTabByPredicate(name => IsDriveTab(name, drive), ancestorWtPid)) return true;
 
-        if (_profileMap.TryGetValue(Normalize(cwd), out var tabTitles))
-            foreach (var title in tabTitles)
-                if (FocusTabByPredicate(name => name.StartsWith(title, StringComparison.OrdinalIgnoreCase), ancestorWtPid)) return true;
+        var (ordinal, siblings) = SiblingOrdinal(cwd, ownerPid, ancestorWtPid);
+        Log($"sibling ordinal={ordinal} of {siblings}");
+
+        if (_profileMap.TryGetValue(Normalize(cwd), out var tabTitles) &&
+            FocusTabByPredicate(name => tabTitles.Any(t => name.StartsWith(t, StringComparison.OrdinalIgnoreCase)), ancestorWtPid, ordinal, siblings)) return true;
 
         var basename = Basename(cwd);
         if (!string.IsNullOrEmpty(basename) &&
-            FocusTabByPredicate(name => name.IndexOf(basename, StringComparison.OrdinalIgnoreCase) >= 0, ancestorWtPid)) return true;
+            FocusTabByPredicate(name => name.IndexOf(basename, StringComparison.OrdinalIgnoreCase) >= 0, ancestorWtPid, ordinal, siblings)) return true;
 
         return ForegroundOwningWindow(ancestorWtPid);
+    }
+
+    // Tabs of one repo all carry the same name, so the name cannot say which tab is which.
+    // Windows Terminal keeps tabs in the order they were opened unless dragged, so the
+    // session's rank among its repo's sessions (by when each tab's shell started) picks the tab.
+    static (int ordinal, int count) SiblingOrdinal(string cwd, int ownerPid, uint? wtPid)
+    {
+        if (ownerPid <= 0 || wtPid is null) return (0, 0);
+        try
+        {
+            if (!TryReadProcessTable(out var parentOf, out _)) return (0, 0);
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            var json = http.GetStringAsync("http://127.0.0.1:4174/api/sessions").GetAwaiter().GetResult();
+            using var doc = JsonDocument.Parse(json);
+            var arr = doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement : doc.RootElement.GetProperty("sessions");
+            var starts = new List<(int pid, DateTime start)>();
+            foreach (var s in arr.EnumerateArray())
+            {
+                if (!s.TryGetProperty("cwd", out var c) || c.GetString() is not string scwd || Normalize(scwd) != Normalize(cwd)) continue;
+                if (!s.TryGetProperty("ownerPid", out var op) || op.ValueKind != JsonValueKind.Number) continue;
+                var pid = op.GetInt32();
+                var shell = ShellUnder(pid, wtPid.Value, parentOf);
+                if (shell is null) continue;
+                try { starts.Add((pid, Process.GetProcessById((int)shell.Value).StartTime)); } catch { }
+            }
+            var ordered = starts.OrderBy(x => x.start).Select(x => x.pid).ToList();
+            var idx = ordered.IndexOf(ownerPid);
+            return idx < 0 ? (0, 0) : (idx, ordered.Count);
+        }
+        catch (Exception ex)
+        {
+            Log($"SiblingOrdinal threw: {ex.Message}");
+            return (0, 0);
+        }
+    }
+
+    static uint? ShellUnder(int ownerPid, uint wtPid, Dictionary<uint, uint> parentOf)
+    {
+        var pid = (uint)ownerPid;
+        for (var hops = 0; hops < 32; hops++)
+        {
+            if (!parentOf.TryGetValue(pid, out var parent) || parent == pid) return null;
+            if (parent == wtPid) return pid;
+            pid = parent;
+        }
+        return null;
     }
 
     static List<string> DrivesBoundTo(string sessionId)
@@ -214,7 +262,9 @@ internal static class TerminalFocus
         if (string.IsNullOrEmpty(sessionId)) return drives;
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "drives");
         if (!Directory.Exists(root)) return drives;
-        foreach (var dir in Directory.EnumerateDirectories(root))
+        var dirs = Directory.EnumerateDirectories(root)
+            .SelectMany(d => new[] { d }.Concat(SafeSubdirs(d)));
+        foreach (var dir in dirs)
         {
             var file = Path.Combine(dir, "session.json");
             if (!File.Exists(file)) continue;
@@ -229,6 +279,12 @@ internal static class TerminalFocus
             }
         }
         return drives;
+    }
+
+    static IEnumerable<string> SafeSubdirs(string dir)
+    {
+        try { return Directory.EnumerateDirectories(dir).ToList(); }
+        catch { return Enumerable.Empty<string>(); }
     }
 
     // "oct19" must match the tab "oct19 (_3)" but not "oct19b (_3)" or "mine-oct19 (_2)".
@@ -268,7 +324,7 @@ internal static class TerminalFocus
         return false;
     }
 
-    static bool FocusTabByPredicate(Func<string, bool> matches, uint? preferredProcessId = null)
+    static bool FocusTabByPredicate(Func<string, bool> matches, uint? preferredProcessId = null, int ordinal = 0, int siblings = 0)
     {
         var wtWindows = VisibleWtWindows();
         Log($"FocusTabByPredicate: found {wtWindows.Count} WT window(s)");
@@ -294,6 +350,7 @@ internal static class TerminalFocus
         // empty instead of throwing. We can't pick the right tab in that case, but we can
         // still bring the window forward as a best effort instead of doing nothing.
         var blockedWindows = new List<IntPtr>();
+        var found = new List<(IntPtr hWnd, AutomationElement tab, string name)>();
 
         foreach (var hWnd in wtWindows)
         {
@@ -313,20 +370,27 @@ internal static class TerminalFocus
                 string name;
                 try { name = tab.Current.Name; }
                 catch (Exception ex) { Log($"tab.Current.Name threw: {ex}"); continue; }
-                if (!matches(name)) continue;
-
-                if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
-                var fgOk = SetForegroundWindow(hWnd);
-                var selOk = false;
-                if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var patternObj) &&
-                    patternObj is SelectionItemPattern sip)
-                {
-                    try { sip.Select(); selOk = true; }
-                    catch (Exception ex) { Log($"sip.Select() threw: {ex}"); }
-                }
-                Log($"matched tab '{name}' fgOk={fgOk} selOk={selOk}");
-                return true;
+                if (matches(name)) found.Add((hWnd, tab, name));
             }
+        }
+
+        if (found.Count > 0)
+        {
+            // Only trust the ordinal when the tab count agrees with the session count;
+            // otherwise a tab without a Claude session would shift every pick.
+            var pick = found.Count == siblings && ordinal < found.Count ? ordinal : 0;
+            var (hWnd, tab, name) = found[pick];
+            if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+            var fgOk = SetForegroundWindow(hWnd);
+            var selOk = false;
+            if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var patternObj) &&
+                patternObj is SelectionItemPattern sip)
+            {
+                try { sip.Select(); selOk = true; }
+                catch (Exception ex) { Log($"sip.Select() threw: {ex}"); }
+            }
+            Log($"matched tab '{name}' #{pick} of {found.Count} fgOk={fgOk} selOk={selOk}");
+            return true;
         }
 
         if (blockedWindows.Count == 1)
