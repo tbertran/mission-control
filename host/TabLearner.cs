@@ -47,7 +47,8 @@ internal static class TabLearner
                 System.Threading.Interlocked.Exchange(ref _lastEnterMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
         };
-        SetWindowsHookEx(WH_KEYBOARD_LL, _kbProc, GetModuleHandle(null), 0);
+        var hook = SetWindowsHookEx(WH_KEYBOARD_LL, _kbProc, GetModuleHandle(null), 0);
+        TerminalFocus.Log($"keyboard hook {(hook == IntPtr.Zero ? "FAILED err=" + Marshal.GetLastWin32Error() : "installed")} on thread {Environment.CurrentManagedThreadId}");
 
         try
         {
@@ -100,7 +101,7 @@ internal static class TabLearner
             if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - at > MaxEventAgeMs) return;
 
             var enter = System.Threading.Interlocked.Read(ref _lastEnterMs);
-            if (enter < at - EnterBeforeMs || enter > at + EnterAfterMs) { TerminalFocus.Log($"learn skip {sessionId}: no Enter press with it"); return; }
+            if (enter < at - EnterBeforeMs || enter > at + EnterAfterMs) { TerminalFocus.Log($"learn skip {sessionId}: no Enter press with it (last Enter {(enter == 0 ? "never" : (at - enter) + "ms before")})"); return; }
 
             var fg = GetForegroundWindow();
             var cls = new StringBuilder(256);
