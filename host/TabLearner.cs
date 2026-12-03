@@ -13,17 +13,24 @@ using System.Windows.Automation;
 // can't be told apart any other way, and this survives tabs being dragged into a new order.
 internal static class TabLearner
 {
-    [StructLayout(LayoutKind.Sequential)]
-    struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
-    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string? lpModuleName);
+    const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x0100, VK_RETURN = 0x0D;
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     const string WtClass = "CASCADIA_HOSTING_WINDOW_CLASS";
-    // Drives get prompts from scripts too; only a submit right after a real keypress is the person's.
-    const int MaxInputAgeMs = 3000;
+    // Sessions also get prompts from timers and from other sessions, recorded exactly like typed ones.
+    // Only a submit landing right after the person pressed Enter, with no other session submitting
+    // at the same moment, is taken as theirs.
+    const int EnterBeforeMs = 1500, EnterAfterMs = 300, AmbiguityMs = 1500;
     const int MaxEventAgeMs = 4000;
+    static LowLevelKeyboardProc? _kbProc;
+    static long _lastEnterMs;
+    static readonly List<(string sessionId, long at)> _recentSubmits = new();
 
     static readonly string StateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "state");
     static readonly string StorePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MissionControl", "tabs.json");
@@ -34,6 +41,14 @@ internal static class TabLearner
 
     public static void Start()
     {
+        _kbProc = (nCode, wParam, lParam) =>
+        {
+            if (nCode >= 0 && wParam == (IntPtr)WM_KEYDOWN && Marshal.ReadInt32(lParam) == VK_RETURN)
+                System.Threading.Interlocked.Exchange(ref _lastEnterMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+        };
+        SetWindowsHookEx(WH_KEYBOARD_LL, _kbProc, GetModuleHandle(null), 0);
+
         try
         {
             if (File.Exists(StorePath))
@@ -79,13 +94,13 @@ internal static class TabLearner
             {
                 if (_seenAt.TryGetValue(sessionId, out var seen) && seen == at) return;
                 _seenAt[sessionId] = at;
+                _recentSubmits.Add((sessionId, at));
+                _recentSubmits.RemoveAll(x => at - x.at > 60000);
             }
             if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - at > MaxEventAgeMs) return;
 
-            var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
-            if (!GetLastInputInfo(ref lii)) return;
-            var inputAge = unchecked((uint)Environment.TickCount - lii.dwTime);
-            if (inputAge > MaxInputAgeMs) { TerminalFocus.Log($"learn skip {sessionId}: last input {inputAge}ms ago"); return; }
+            var enter = System.Threading.Interlocked.Read(ref _lastEnterMs);
+            if (enter < at - EnterBeforeMs || enter > at + EnterAfterMs) { TerminalFocus.Log($"learn skip {sessionId}: no Enter press with it"); return; }
 
             var fg = GetForegroundWindow();
             var cls = new StringBuilder(256);
@@ -102,8 +117,14 @@ internal static class TabLearner
             if (!TerminalFocus.TabNameFits(name, cwd, sessionId)) { TerminalFocus.Log($"learn skip {sessionId}: selected tab '{name}' is not this repo's"); return; }
 
             var rid = RuntimeIdOf(tab);
+            System.Threading.Thread.Sleep(AmbiguityMs);
             lock (Gate)
             {
+                if (_recentSubmits.Any(x => x.sessionId != sessionId && Math.Abs(x.at - at) <= AmbiguityMs))
+                {
+                    TerminalFocus.Log($"learn skip {sessionId}: another session got a prompt at the same moment");
+                    return;
+                }
                 foreach (var other in _tabBySession.Where(kv => kv.Value == rid && kv.Key != sessionId).Select(kv => kv.Key).ToList())
                     _tabBySession.Remove(other);
                 _tabBySession[sessionId] = rid;
