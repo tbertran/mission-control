@@ -410,6 +410,18 @@ internal static class Program
         };
         menu.Items.Add(_topmostItem);
 
+        var sounds = new WinForms.ToolStripMenuItem("Play sounds")
+        {
+            CheckOnClick = true,
+            Checked = _settings.Sounds,
+        };
+        sounds.CheckedChanged += (_, __) =>
+        {
+            _settings.Sounds = sounds.Checked;
+            _settings.Save();
+        };
+        menu.Items.Add(sounds);
+
         var autostart = new WinForms.ToolStripMenuItem("Start with Windows")
         {
             CheckOnClick = true,
@@ -661,7 +673,7 @@ internal static class Program
 
     static void TriggerNeedsInputAlert()
     {
-        System.Media.SystemSounds.Exclamation.Play();
+        if (_settings.Sounds) System.Media.SystemSounds.Exclamation.Play();
 
         var recentlyHiddenByUser = (DateTime.Now - _lastManualHideAt).TotalSeconds < 30;
         if (!_win.IsVisible && recentlyHiddenByUser) return;
@@ -890,6 +902,7 @@ internal static class Program
 internal sealed class Settings
 {
     public bool Topmost { get; set; } = true;
+    public bool Sounds { get; set; } = true;
     public double? Left { get; set; }
     public double? Top { get; set; }
 
