@@ -194,6 +194,12 @@ internal static class TerminalFocus
         if (string.IsNullOrEmpty(cwd)) return false;
         var ancestorWtPid = ownerPid > 0 ? FindAncestorProcessId(ownerPid, "WindowsTerminal.exe") : null;
 
+        if (TabLearner.TabFor(sessionId) is string learned)
+        {
+            if (FocusTabByPredicate(_ => false, ancestorWtPid, runtimeId: learned)) return true;
+            Log($"learned tab {learned} is gone");
+        }
+
         foreach (var drive in DrivesBoundTo(sessionId))
             if (FocusTabByPredicate(name => IsDriveTab(name, drive), ancestorWtPid)) return true;
 
@@ -254,6 +260,18 @@ internal static class TerminalFocus
             pid = parent;
         }
         return null;
+    }
+
+    public static uint? WtAncestorOf(int pid) => FindAncestorProcessId(pid, "WindowsTerminal.exe");
+
+    public static bool TabNameFits(string name, string cwd, string sessionId)
+    {
+        _profileMap ??= LoadProfileMap();
+        if (DrivesBoundTo(sessionId).Any(d => IsDriveTab(name, d))) return true;
+        if (_profileMap.TryGetValue(Normalize(cwd), out var titles) &&
+            titles.Any(t => name.StartsWith(t, StringComparison.OrdinalIgnoreCase))) return true;
+        var basename = Basename(cwd);
+        return !string.IsNullOrEmpty(basename) && name.IndexOf(basename, StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     static List<string> DrivesBoundTo(string sessionId)
@@ -324,7 +342,7 @@ internal static class TerminalFocus
         return false;
     }
 
-    static bool FocusTabByPredicate(Func<string, bool> matches, uint? preferredProcessId = null, int ordinal = 0, int siblings = 0)
+    static bool FocusTabByPredicate(Func<string, bool> matches, uint? preferredProcessId = null, int ordinal = 0, int siblings = 0, string? runtimeId = null)
     {
         var wtWindows = VisibleWtWindows();
         Log($"FocusTabByPredicate: found {wtWindows.Count} WT window(s)");
@@ -370,7 +388,7 @@ internal static class TerminalFocus
                 string name;
                 try { name = tab.Current.Name; }
                 catch (Exception ex) { Log($"tab.Current.Name threw: {ex}"); continue; }
-                if (matches(name)) found.Add((hWnd, tab, name));
+                if (runtimeId != null ? TabLearner.RuntimeIdOf(tab) == runtimeId : matches(name)) found.Add((hWnd, tab, name));
             }
         }
 

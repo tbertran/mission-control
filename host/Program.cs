@@ -555,6 +555,7 @@ internal static class Program
     static void StartIconUpdates()
     {
         SetIcon(IconState.None);
+        TabLearner.Start();
         _iconTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _iconTimer.Tick += async (_, __) =>
         {
