@@ -70,8 +70,8 @@ Copy `mission-control.config.example.json` to `mission-control.config.json` (git
 override the defaults for your own machine:
 
 - `excludeCwdSubstrings` — session `cwd`/transcript-path substrings to hide from the board.
-- `cloneOrder` — explicit clone display order; if empty, clones are grouped by their own
-  most-recent activity instead.
+- `cloneOrder` — explicit clone display order; clones not listed follow alphabetically.
+  Within a clone, cards keep the order their sessions started in.
 - `surfaceNames` — maps a `cwd` substring to a display label; unused by mission-control
   itself today, reserved for whenever it calls into the `claude-scraper` dependency.
 

@@ -675,23 +675,6 @@ internal static class Program
             };
             restoreTimer.Start();
         }
-
-        var magenta = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xff, 0x7e, 0xdb));
-        var transparent = System.Windows.Media.Brushes.Transparent;
-        var pulses = 6;
-        var flashTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        var tick = 0;
-        flashTimer.Tick += (_, __) =>
-        {
-            _flashBorder.BorderBrush = tick % 2 == 0 ? magenta : transparent;
-            tick++;
-            if (tick >= pulses)
-            {
-                flashTimer.Stop();
-                _flashBorder.BorderBrush = transparent;
-            }
-        };
-        flashTimer.Start();
     }
 
     static string? DetectAspireClone()

@@ -121,7 +121,7 @@ async function loadTail(file) {
     return { records: [], size: null };
   }
   const hit = tailCache.get(file);
-  if (hit && hit.mtimeMs === st.mtimeMs) return { records: hit.records, size: st.size };
+  if (hit && hit.mtimeMs === st.mtimeMs) return { records: hit.records, size: st.size, startedMs: st.birthtimeMs };
 
   let text = '';
   try {
@@ -137,7 +137,7 @@ async function loadTail(file) {
       await handle.close();
     }
   } catch {
-    return { records: [], size: st.size };
+    return { records: [], size: st.size, startedMs: st.birthtimeMs };
   }
 
   const records = [];
@@ -151,7 +151,7 @@ async function loadTail(file) {
   }
   tailCache.set(file, { mtimeMs: st.mtimeMs, records });
   if (tailCache.size > 64) tailCache.delete(tailCache.keys().next().value);
-  return { records, size: st.size };
+  return { records, size: st.size, startedMs: st.birthtimeMs };
 }
 
 const sizeHistory = new Map();
@@ -341,7 +341,7 @@ async function buildSession(sessionId) {
 
   if (!live) return null;
 
-  const { records, size } = await loadTail(transcriptPath);
+  const { records, size, startedMs } = await loadTail(transcriptPath);
   const entrypoint = latestField(records, 'entrypoint');
   if (entrypoint && entrypoint.startsWith('sdk')) return null;
 
@@ -363,6 +363,7 @@ async function buildSession(sessionId) {
 
   return {
     sessionId,
+    startedMs: startedMs ?? null,
     clone: basename(cwd) || 'unknown',
     cwd,
     gitFiles,
@@ -390,14 +391,8 @@ async function buildSession(sessionId) {
 
 const EXPLICIT_CLONE_ORDER = config.cloneOrder;
 
-function orderClones(sessions) {
-  if (EXPLICIT_CLONE_ORDER.length) return EXPLICIT_CLONE_ORDER;
-  const latest = new Map();
-  for (const s of sessions) {
-    const prev = latest.get(s.clone) ?? -Infinity;
-    latest.set(s.clone, Math.max(prev, s.activitySinceMs || 0));
-  }
-  return [...latest.keys()].sort((a, b) => (latest.get(b) - latest.get(a)) || a.localeCompare(b));
+function orderClones() {
+  return EXPLICIT_CLONE_ORDER;
 }
 
 export async function listActiveSessions() {
@@ -415,12 +410,14 @@ export async function listActiveSessions() {
     ...statusIds.filter((id) => !liveIds.has(id)).map((id) => ({ dir: STATUS_DIR, id })),
   ]).catch(() => {});
 
-  const order = orderClones(sessions);
+  const order = orderClones();
   const rank = new Map(order.map((c, i) => [c, i]));
   sessions.sort((a, b) => {
     const ra = rank.get(a.clone) ?? order.length, rb = rank.get(b.clone) ?? order.length;
     if (ra !== rb) return ra - rb;
-    return (b.activitySinceMs || 0) - (a.activitySinceMs || 0);
+    if (a.clone !== b.clone) return a.clone.localeCompare(b.clone);
+    // Fixed position per session: sorting by latest activity made cards in the same clone swap on every state change.
+    return ((a.startedMs ?? Infinity) - (b.startedMs ?? Infinity)) || a.sessionId.localeCompare(b.sessionId);
   });
   return sessions;
 }
