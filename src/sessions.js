@@ -395,6 +395,16 @@ function orderClones() {
   return EXPLICIT_CLONE_ORDER;
 }
 
+// Pinned to the top, in this order: the AUDITOR, the BUILDER, then every drive by name.
+function pinRank(s) {
+  if (s.clone === 'auditor-builder') {
+    if (/^AUDITOR/i.test(s.title || '')) return 0;
+    if (/^BUILDER/i.test(s.title || '')) return 1;
+  }
+  if (s.clone === 'drive') return 2;
+  return 3;
+}
+
 export async function listActiveSessions() {
   if (Date.now() - ownerPidsAt > OWNER_SCAN_MS) scanOwnerPids();
 
@@ -413,6 +423,9 @@ export async function listActiveSessions() {
   const order = orderClones();
   const rank = new Map(order.map((c, i) => [c, i]));
   sessions.sort((a, b) => {
+    const pa = pinRank(a), pb = pinRank(b);
+    if (pa !== pb) return pa - pb;
+    if (pa === 2) return (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base', numeric: true });
     const ra = rank.get(a.clone) ?? order.length, rb = rank.get(b.clone) ?? order.length;
     if (ra !== rb) return ra - rb;
     if (a.clone !== b.clone) return a.clone.localeCompare(b.clone);
