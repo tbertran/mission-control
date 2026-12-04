@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.js';
-import { getGitFiles } from './gitStatus.js';
 import { needsBell, pruneAcked } from './bellAck.js';
 
 const STATE_DIR = path.join(os.homedir(), '.claude', 'state');
@@ -359,14 +358,12 @@ async function buildSession(sessionId) {
   }
 
   const backgroundAgents = pendingBackgroundAgentCount(records);
-  const gitFiles = await getGitFiles(cwd);
 
   return {
     sessionId,
     startedMs: startedMs ?? null,
     clone: basename(cwd) || 'unknown',
     cwd,
-    gitFiles,
     gitBranch: latestField(records, 'gitBranch'),
     title: hb?.session_name || deriveTitle(records) || '(untitled session)',
     model: hb?.model?.display_name || null,
