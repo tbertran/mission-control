@@ -104,8 +104,6 @@ function nextState(event, payload, prev) {
   }
 }
 
-// Mirrors bell.ps1's own filter: a subagent Stop carries agent_id/agent_type and must
-// not ring the bell (or light the MC indicator) — only a real top-level turn end does.
 function isTopLevelStop(event, payload) {
   return event === 'Stop' && !payload.agent_id && !payload.agent_type;
 }
